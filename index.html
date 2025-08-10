@@ -1,0 +1,279 @@
+<!doctype html>  
+<html lang="en">  
+<head>  
+<meta charset="utf-8" />  
+<meta name="viewport" content="width=device-width, initial-scale=1" />  
+<title>MPCORB.DAT Splitter (Client-Side, Auto ≤100MB)</title>  
+<style>  
+  :root { --bg:#0f1220; --fg:#eef2ff; --muted:#aab3d1; --accent:#5ad1ff; --accent2:#88ffaa; --card:#161a2e; }  
+  html,body{height:100%;}  
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,'Helvetica Neue',Arial,'Apple Color Emoji','Segoe UI Emoji';}  
+  header{padding:28px 20px 8px 20px;max-width:980px;margin:auto;}  
+  h1{margin:0 0 6px 0;font-size:1.6rem;letter-spacing:.2px;}  
+  p.top{margin:.2rem 0 1rem 0;color:var(--muted)}  
+  main{max-width:980px;margin:0 auto;padding:12px 20px 40px;}  
+  .card{background:var(--card);border:1px solid #23294b;border-radius:12px;padding:16px 16px;margin:12px 0;}  
+  .row{display:flex;gap:14px;flex-wrap:wrap;align-items:center}  
+  label{font-weight:600;}  
+  input[type="file"]{border:1px dashed #2a315a;border-radius:10px;padding:14px;background:#0d1022;color:var(--muted);}  
+  button{background:linear-gradient(180deg,var(--accent),#2fb1e5);border:none;color:#001222;font-weight:800;padding:10px 16px;border-radius:10px;cursor:pointer}  
+  button[disabled]{opacity:.5;cursor:not-allowed}  
+  .drop{border:2px dashed #2a315a;border-radius:12px;padding:18px;text-align:center;color:var(--muted);margin-top:10px}  
+  .drop.drag{outline:3px solid var(--accent)}  
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,Monaco,monospace;font-size:.9rem;}  
+  .progress{height:10px;background:#0d1022;border:1px solid #2a315a;border-radius:999px;overflow:hidden}  
+  .bar{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .2s}  
+  .small{font-size:.9rem;color:var(--muted)}  
+  .parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-top:10px}  
+  .part{background:#10142a;border:1px solid #222a4a;border-radius:10px;padding:10px}  
+  a.btn{display:inline-block;text-decoration:none;background:#25305a;color:#e9f2ff;border:1px solid #2a345a;padding:8px 12px;border-radius:8px}  
+  .warn{color:#ffd28a}  
+</style>  
+</head>  
+<body>  
+  <header>  
+    <h1>MPCORB.DAT Splitter (client-side)</h1>  
+    <p class="top">Splits a large <code>MPCORB.DAT</code> into parts ≤ <strong>100&nbsp;MB</strong>, aligned to newlines (no broken records). Runs entirely in your browser—no uploads.</p>  
+  </header>  
+  <main>  
+    <div class="card">  
+      <div class="row">  
+        <div>  
+          <label for="file">Select or drop your MPCORB.DAT</label><br/>  
+          <input type="file" id="file" accept=".dat,.txt,.list,.csv,application/octet-stream" />  
+          <div id="drop" class="drop small">or drag &amp; drop the file here</div>  
+        </div>  
+      </div>  
+  
+      <div class="row" style="margin-top:12px">  
+        <button id="splitBtn" disabled>Split File ≤ 100 MB</button>  
+      </div>  
+  
+      <div style="margin-top:12px" class="mono small">  
+        <div>File: <span id="metaName">—</span></div>  
+        <div>Size: <span id="metaSize">—</span></div>  
+        <div>Target max per part: <strong>100 MB</strong></div>  
+      </div>  
+  
+      <div style="margin-top:12px">  
+        <div class="progress"><div class="bar" id="bar"></div></div>  
+        <div id="status" class="small" style="margin-top:6px;color:#c9d2ff">Waiting for file…</div>  
+      </div>  
+    </div>  
+  
+    <div id="out" class="parts"></div>  
+  
+    <div class="card small">  
+      <strong>Notes</strong>  
+      <ul>  
+        <li>Parts are line-aligned using the nearest <span class="mono">LF</span> (newline) around each split point.</li>  
+        <li>If your OS reports sizes in MB slightly differently, don’t worry—this tool caps <em>binary</em> megabytes (1 MB = 1,048,576 bytes).</li>  
+      </ul>  
+    </div>  
+  </main>  
+  
+<script>  
+(() => {  
+  const MAX_MB = 100;                        // hard cap, per your request  
+  const MAX_BYTES = MAX_MB * 1024 * 1024;    // binary MB  
+  const SEARCH_KB = 2048;                    // window to find a nearby newline  
+  
+  const $ = sel => document.querySelector(sel);  
+  const $out = $('#out');  
+  const $split = $('#splitBtn');  
+  const $file = $('#file');  
+  const $bar = $('#bar');  
+  const $status = $('#status');  
+  const $metaName = $('#metaName');  
+  const $metaSize = $('#metaSize');  
+  const $drop = $('#drop');  
+  
+  let file = null;  
+  
+  function fmtBytes(bytes) {  
+    const thresh = 1024;  
+    if (Math.abs(bytes) < thresh) return bytes + ' B';  
+    const units = ['KB','MB','GB','TB'];  
+    let u = -1;  
+    do { bytes /= thresh; ++u; } while (Math.abs(bytes) >= thresh && u < units.length - 1);  
+    return bytes.toFixed(2)+' '+units[u];  
+  }  
+  
+  function setProgress(pct, text) {  
+    $bar.style.width = (pct*100).toFixed(1)+'%';  
+    if (text) $status.textContent = text;  
+  }  
+  
+  function enableSplit(enabled) {  
+    $split.disabled = !enabled;  
+  }  
+  
+  function onFileSelected(f) {  
+    file = f || null;  
+    if (file) {  
+      $metaName.textContent = file.name;  
+      $metaSize.textContent = fmtBytes(file.size);  
+      $status.textContent = 'Ready to split';  
+      enableSplit(true);  
+    } else {  
+      $metaName.textContent = '—';  
+      $metaSize.textContent = '—';  
+      $status.textContent = 'Waiting for file…';  
+      enableSplit(false);  
+    }  
+  }  
+  
+  $file.addEventListener('change', () => onFileSelected($file.files && $file.files[0]));  
+  
+  // Drag & drop  
+  ;['dragenter','dragover'].forEach(evt => $drop.addEventListener(evt, e => {  
+    e.preventDefault(); e.stopPropagation(); $drop.classList.add('drag');  
+  }));  
+  ;['dragleave','drop'].forEach(evt => $drop.addEventListener(evt, e => {  
+    e.preventDefault(); e.stopPropagation(); $drop.classList.remove('drag');  
+  }));  
+  $drop.addEventListener('drop', e => {  
+    const dt = e.dataTransfer;  
+    if (dt && dt.files && dt.files.length) {  
+      onFileSelected(dt.files[0]);  
+      $file.files = dt.files; // reflect in the input  
+    }  
+  });  
+  
+  async function findNewlineNear(position, searchKB) {  
+    // Read a window around "position" and find the nearest LF (0x0A),  
+    // preferring the last LF before position.  
+    const fileSize = file.size;  
+    const half = searchKB * 1024;  
+    const start = Math.max(0, position - half);  
+    const end = Math.min(fileSize, position + half);  
+    const slice = file.slice(start, end);  
+    const buf = new Uint8Array(await slice.arrayBuffer());  
+  
+    // relative index within buf corresponding to "position"  
+    const rel = position - start;  
+  
+    // Search backward from rel to find LF  
+    for (let i = rel; i >= 0; i--) {  
+      if (buf[i] === 0x0A) {  
+        return start + i + 1; // cut right after LF  
+      }  
+    }  
+    // Otherwise search forward  
+    for (let i = rel; i < buf.length; i++) {  
+      if (buf[i] === 0x0A) {  
+        return start + i + 1;  
+      }  
+    }  
+    // If no LF found (unlikely), return position as-is  
+    return position;  
+  }  
+  
+  function downloadBlob(blob, name) {  
+    const url = URL.createObjectURL(blob);  
+    const a = document.createElement('a');  
+    a.href = url;  
+    a.download = name;  
+    document.body.appendChild(a);  
+    a.click();  
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);  
+  }  
+  
+  $split.addEventListener('click', async () => {  
+    if (!file) return;  
+    enableSplit(false);  
+    $out.innerHTML = '';  
+    setProgress(0, 'Computing split plan…');  
+  
+    const size = file.size;  
+  
+    // Compute the number of parts so that each is ≤ MAX_BYTES  
+    let numParts = Math.ceil(size / MAX_BYTES);  
+    if (numParts < 2) numParts = 2; // still split for upload convenience  
+  
+    // Initial approximate cut positions (bytes)  
+    const approx = [];  
+    for (let i = 1; i < numParts; i++) approx.push(Math.floor(size * (i / numParts)));  
+  
+    // Snap each approximate cut to a nearby newline  
+    const cuts = [];  
+    for (let i = 0; i < approx.length; i++) {  
+      setProgress(0.05 + 0.1*i, `Locating newline near byte ${approx[i].toLocaleString()}…`);  
+      const cut = await findNewlineNear(approx[i], SEARCH_KB);  
+      cuts.push(cut);  
+    }  
+    cuts.sort((a,b)=>a-b);  
+  
+    // Build ranges [start, end)  
+    const ranges = [];  
+    let prev = 0;  
+    for (const c of cuts) { ranges.push([prev, c]); prev = c; }  
+    ranges.push([prev, size]);  
+  
+    // If any part still exceeds MAX_BYTES (due to uneven line lengths), increase parts and retry  
+    // (rare for MPCORB, but let's be safe).  
+    function anyOverCap(ranges) {  
+      return ranges.some(([s,e]) => (e - s) > MAX_BYTES);  
+    }  
+    if (anyOverCap(ranges)) {  
+      // Increase the number of parts to the smallest that guarantees all parts ≤ MAX_BYTES  
+      numParts = Math.ceil(size / MAX_BYTES);  
+      // Add one extra part to be safe if needed  
+      while (true) {  
+        const approx2 = [];  
+        for (let i = 1; i < numParts; i++) approx2.push(Math.floor(size * (i / numParts)));  
+        const cuts2 = [];  
+        for (let i = 0; i < approx2.length; i++) {  
+          setProgress(0.45 + 0.05*i, `Recomputing split points (${i+1}/${approx2.length})…`);  
+          const cut = await findNewlineNear(approx2[i], SEARCH_KB);  
+          cuts2.push(cut);  
+        }  
+        cuts2.sort((a,b)=>a-b);  
+        const ranges2 = [];  
+        let prev2 = 0;  
+        for (const c of cuts2) { ranges2.push([prev2, c]); prev2 = c; }  
+        ranges2.push([prev2, size]);  
+        if (!anyOverCap(ranges2)) {  
+          // use recomputed ranges  
+          ranges.length = 0;  
+          for (const r of ranges2) ranges.push(r);  
+          break;  
+        }  
+        numParts += 1; // bump and try again  
+      }  
+    }  
+  
+    // Present the parts  
+    let totalDone = 0;  
+    for (let i = 0; i < ranges.length; i++) {  
+      const [s, e] = ranges[i];  
+      const blob = file.slice(s, e);  
+      const partName = `${file.name.replace(/\.[^.]+$/, '') || 'MPCORB' }_part${i+1}of${ranges.length}.dat`;  
+  
+      const card = document.createElement('div');  
+      card.className = 'part mono';  
+      const len = e - s;  
+      const warn = len > MAX_BYTES ? ' <span class="warn">⚠ over 100 MB (increase parts)</span>' : '';  
+      card.innerHTML = `  
+        <div><strong>Part ${i+1}/${ranges.length}</strong></div>  
+        <div>Bytes: ${s.toLocaleString()} – ${e.toLocaleString()} (${fmtBytes(len)})${warn}</div>  
+        <div style="margin-top:8px">  
+          <a class="btn" data-i="${i}">Download</a>  
+        </div>  
+      `;  
+      $out.appendChild(card);  
+  
+      // Wire download button  
+      card.querySelector('a.btn').addEventListener('click', () => downloadBlob(blob, partName));  
+  
+      totalDone += len;  
+      setProgress(totalDone/size, `Prepared part ${i+1}/${ranges.length}`);  
+    }  
+  
+    setProgress(1, 'Done. Use “Download” on each part.');  
+    enableSplit(true);  
+  });  
+})();  
+</script>  
+</body>  
+</html>  
